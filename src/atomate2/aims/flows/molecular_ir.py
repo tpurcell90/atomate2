@@ -5,20 +5,20 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 from math import isfinite
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from jobflow import Flow, Maker
 from pymatgen.core import Molecule
-from pymatgen.io.aims.sets.core import RelaxSetGenerator
+from pymatgen.io.aims.sets.core import RelaxSetGenerator, SocketIOSetGenerator
 
 from atomate2.aims.jobs.core import RelaxMaker
 from atomate2.aims.jobs.molecular_ir import (
-    MolecularAimsMaker,
-    MolecularDisplacementMaker,
     MolecularIRSettings,
     molecular_ir_job,
     run_molecular_displacements,
 )
+from atomate2.aims.jobs.phonons import PhononDisplacementMakerSocket
 from atomate2.aims.schemas.molecular_ir import SpectrumSettings
 
 if TYPE_CHECKING:
@@ -37,17 +37,29 @@ def _default_relax_maker() -> BaseAimsMaker:
     )
 
 
+def _default_displacement_maker() -> PhononDisplacementMakerSocket:
+    """Run all molecular displacements through one FHI-aims socket session."""
+    return PhononDisplacementMakerSocket(
+        input_set_generator=SocketIOSetGenerator(
+            user_params={"compute_forces": True, "output": ["dipole"]},
+            user_kpoints_settings={},
+            use_structure_charge=True,
+        )
+    )
+
+
 @dataclass
 class MolecularIRMaker(Maker):
     """Optionally relax a molecule, then calculate its infrared spectrum."""
 
     name: str = "molecular IR"
     relax_maker: BaseAimsMaker | None = field(default_factory=_default_relax_maker)
-    displacement_maker: BaseAimsMaker = field(
-        default_factory=MolecularDisplacementMaker
+    displacement_maker: PhononDisplacementMakerSocket = field(
+        default_factory=_default_displacement_maker
     )
     spectrum_settings: SpectrumSettings = field(default_factory=SpectrumSettings)
     settings: MolecularIRSettings = field(default_factory=MolecularIRSettings)
+    socket_species_dir: str | None = None
 
     def make(self, molecule: Molecule, molecule_id: str = "molecule") -> Flow:
         """Create a molecular IR workflow."""
@@ -70,17 +82,25 @@ class MolecularIRMaker(Maker):
         if not molecule_id:
             raise ValueError("molecule_id must be a nonempty string")
 
-        displacement_maker = deepcopy(
-            MolecularAimsMaker.from_maker(self.displacement_maker)
-        )
+        displacement_maker = deepcopy(self.displacement_maker)
         relax_maker = (
-            deepcopy(MolecularAimsMaker.from_maker(self.relax_maker))
-            if self.relax_maker is not None
-            else None
+            deepcopy(self.relax_maker) if self.relax_maker is not None else None
         )
         for maker in (relax_maker, displacement_maker):
             if maker is not None:
                 maker.input_set_generator.user_params.update(self.settings.user_params)
+
+        species_dir = self.socket_species_dir or self.settings.user_params.get(
+            "species_dir"
+        )
+        if not species_dir or not Path(species_dir).is_dir():
+            raise ValueError(
+                "Set MolecularIRMaker(socket_species_dir=...) "
+                "to an existing FHI-aims species directory"
+            )
+        displacement_maker.input_set_generator.user_params["species_dir"] = str(
+            Path(species_dir).resolve()
+        )
 
         if not displacement_maker.store_output_data:
             raise ValueError("Displacement Maker must have store_output_data=True")
