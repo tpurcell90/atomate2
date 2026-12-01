@@ -1,0 +1,1 @@
+{"xc": "b3lyp", "relativistic": "atomic_zora scalar", "use_pimd_wrapper": ["localhost", 12345], "charge": 0, "compute_forces": true, "output": ["dipole"], "species_dir": "/groups/purcellt/git/FHIaims/species_defaults/defaults_2020/tight"}
